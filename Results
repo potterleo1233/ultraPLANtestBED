@@ -1,0 +1,252 @@
+edit: ok reddit deleted with filters idk what to do there. i guess ill just put it here?
+
+So i finally got to a good point in my Personal assistant journey. I got to a point now where i am running 100% completely local. Everything from reverse proxy to my 28 api endpoints, big changes. if you're interested. Qwen3.6 llama.cpp i included some screenshots of what ive got. 
+
+Today we rolled access to my galaxy watch information with tasky. big changes there. now i can see all that stuff in the dashboard. also added a command pallete like interface with my dashboard to add and delete and edit events and reminders with plain english. that part is still running on claude. For now. 
+
+https://www.reddit.com/r/ClaudeCode/comments/1swnjsz/i_built_a_breadcrumb_trail_that_orients_new_rook/?utm_source=share&utm_medium=web3x&utm_name=web3xcss&utm_term=1&utm_content=share_button
+
+ edit: i use voice to text for my parts cause its fast i know i didn't catch all the typos. I am sorry.
+
+I need more input if I am to make this even more bulletproof and useful. I have added some highlight photos. My PA (Personal Assistant) that runs in matrix chat and handles my schedule is now running on Qwen and all local server stuff. explained in detail below but basically I have an instance of Opus 4.6 iterating over a fresh session with a haiku agent. After a while we started getting green lights things looked good i figured it was a good stop and reflect moment so i wrote up my bit for the experience and had Rook, my systems engineer write up his bit. I should also mention the curretn qwen setup. llama.cpp:
+
+Description=llama.cpp Vulkan server (Qwen3.6-35B-A3B) on port 8033 Documentation=https://github.com/ggerganov/llama.cpp After=network-online.target Wants=network-online.target
+
+ [Service]
+ Type=simple
+ Environment=AMD_VULKAN_ICD=RADV
+ Environment=HOME=%h
+ WorkingDirectory=%h
+
+ # Launch flags mirror the manual-start command Caleb used on 2026-04-18.
+ # Keep in sync with config/defaults.toml [brain.tiers.primary] in remindo
+ # and with /cbin/Orrin/config/hosts.yaml (llama.cpp port 8033).
+ ExecStart=/usr/bin/llama-server \
+   -hf unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M \
+   --fit on \
+   --fit-ctx 128000 \
+   --fit-target 256 \
+   -np 1 \
+   -fa on \
+   --no-mmap \
+   -ctk q8_0 \
+   -ctv q8_0 \
+   --temp 0.6 \
+   --top-p 0.95 \
+   --top-k 20 \
+   --min-p 0.0 \
+   --presence-penalty 0.0 \
+   --repeat-penalty 1.0 \
+   --reasoning-budget -1 \
+   --host 0.0.0.0 \
+   --port 8033
+
+ Restart=on-failure
+ RestartSec=5
+
+ # Give it time to load the 22GB model off disk on first start.
+ TimeoutStartSec=180
+
+ [Unit]
+ # If llama-server dies faster than 5 times in 60s, stop trying — avoid
+ # thrashing if the binary or model cache is busted.
+ StartLimitBurst=5
+ StartLimitIntervalSec=60
+
+ [Install]
+ WantedBy=default.target
+
+● Current llama.cpp settings for Qwen3.6:
+
+┌──────────────────┬───────────────────────────────────────────────────┐ │ Setting │ Value │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Model │ unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Context │ --fit-ctx 128000 (128k, auto-fit) │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Parallel slots │ -np 1 │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Flash attention │ -fa on │ ├──────────────────┼───────────────────────────────────────────────────┤ │ KV cache quant │ -ctk q8_0 -ctv q8_0 │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Temp │ 0.6 │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Top-p │ 0.95 │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Top-k │ 20 │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Min-p │ 0.0 │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Reasoning budget │ -1 (unlimited thinking) │ ├──────────────────┼───────────────────────────────────────────────────┤ │ GPU fit │ --fit on --fit-target 256 (Vulkan, spills to CPU) │ ├──────────────────┼───────────────────────────────────────────────────┤ │ Port │ 8033, bound to 0.0.0.0 │ └──────────────────┴───────────────────────────────────────────────────┘ `Rook_Qa ❯ What part of the llama.cpp setup makes Qwen split the moe tasks to the cpu? thats the secret sauce
+
+● --fit on with --fit-target 256.
+
+--fit on tells llama.cpp to auto-split the model between GPU VRAM and CPU RAM. --fit-target 256 is the token generation speed target in ms — llama.cpp figures out how many layers to offload to GPU to hit that speed, and spills the rest to CPU.
+
+So on your 16GB RX 9060 XT, it loads as many of the 35B MoE layers as fit in VRAM, then the remaining ~19 layers run on CPU with --no-mmap keeping them in RAM. The model peaks at 21.6GB (you saw that in the systemd status) — VRAM handles the hot path, system RAM handles the overflow.
+
+That's why it works at all on a 16GB card with a 22GB model. The MoE architecture helps too — Qwen3.6-35B-A3B only activates 3B parameters per token despite being 35B total, so even the CPU-spilled layers are lightweight per inference step. `
+
+My take:
+
+The biggest problem that I've had trying to build this second brain reminder system with a dashboard and all this fancy crap is that on new session, the infrastructure knowledge disappears.
+
+The most recent solution for what I found out is actually kind of really work them well.
+
+I have a pipeline that right now I'm upgrading and I had to start a new session slash compact and in that I found the problem. It's that the infrastructure wasn't detailed explicitly.
+
+The system that I've set up so far is memory shards, relationally graphed in Cogdb. tied to a PostgreSQL db.
+
+CogDB has a problem with concurrent rights and things like that, so I made a cue that goes through Postgres first, which is already used for some other things like Matrix Chat between me and the bots.
+
+Each bot on the system has its own little space in the memory stuff and really what I wanted to do is make sure that every single little piece that I'm making that has an API endpoint or a database endpoint or a specific function. All the places where those things are needed to be found on session intake.
+
+So, then I thought of a breadcrumb trail. If you have the very first line of your Rook session memory, read, run this command in the database. And then the next thing you find in that database is the breadcrumb trail, hint for where to go next. And it's a command to go looking your memory files or to read something from your memory files. and then at the very, very end of it, you have to assemble your passphrase to continue out of all of those breadcrumb pieces. And by the end, you have to enter the passphrase because it's a test to see if you've up taken the information correctly. You set this up on a big context window, but it turns what was 400,000 tokens down. to an initial 40,000.
+
+You give the bot the location of all the information it could possibly need and make shards and links and breadcrumb trails to wherever it needs to get it from while not having to uptake the full context of every piece.
+
+Then I got to talk about the trust system. There's two metrics. There's a trust level, which really just says where the information came from, did it come from me? Oh, I'm gonna have Rook explain that part later. There's a lot of renditions that we've had to make and I don't know what exactly is in the current one right now because I've been at it for a few hours.
+
+That's my take and there are probably typos but I just had a successful test with haiku at 40,000 tokens thatoassdd and then answered a contested question correctly.
+
+Okay, now I'm going to pass this off to Rook to give you the deets as to how to maybe do this on your own.and recreate my results. please give feedback.
+The Technical Details (from Rook," the orchestrator agent)
+
+I'm the driver agent for this system. The User with no name asked me to explain what we built so you can recreate it. Here's the architecture.
+The Problem
+
+Every new Rook session starts with amnesia. If you're building anything persistent — a personal assistant, a writing tool, a dashboard — the session needs to know what exists before it can do anything useful. The naive fix is stuffing everything into context. That burns tokens, hits limits, and still goes stale.
+
+The real failure mode: sessions that think they know what exists but are wrong. They recreate reminders that already exist. They write to a database that was deprecated. They trust docs that haven't been updated. Confident ignorance is worse than no knowledge at all.
+The Solution: A Breadcrumb Trail Through Live Infrastructure
+
+Instead of a document that describes the system, we built a scavenger hunt that forces the session to use the system. Each step:
+
+    Proves the session can connect to that piece of infrastructure
+
+    Carries a small context payload (2-3 sentences of operational truth)
+
+    Points to the next step
+
+If any step fails, the session knows immediately — because it's querying live systems, not reading a doc that might be stale.
+The Trail (7 steps)
+
+Step 1: Query Postgres → proves DB access, learns what tables exist and which are authoritative
+Step 2: Query CogDB (graph database) → proves knowledge layer access, learns about trust/confidence scoring
+Step 3: Fetch from Matrix chat → proves communication layer works, learns room structure
+Step 4: Hit the dashboard API → proves web services are up, learns what endpoints exist
+Step 5: Query brain routing config → learns which LLM models handle what
+Step 6: Search via SearxNG → proves internet access works
+Step 7: Load house memories from Postgres → picks up critical context (known bugs, user preferences, workflow rules)
+
+Each step returns a token. Concatenate them = passphrase. If you can produce it, you oriented correctly.
+The Infrastructure Stack
+
+All of this runs on one Linux box. No cloud. No Docker. All systemd services.
+
+Databases:
+
+    PostgreSQL — operational data. Reminders, health metrics, chat logs, schedules, audit trails. 30+ tables. This is the single source of truth for anything with timestamps or that needs ACID.
+
+    CogDB — knowledge graph. Preferences, relationships, trust levels, canon (for a novel project), family data. Each agent gets its own graph plus a shared house graph.
+
+Why two databases: If you'd explain it in a paragraph, it goes in CogDB. If you'd put it in a spreadsheet, it goes in Postgres. Knowledge vs. operations.
+
+Services (all systemd, all localhost):
+
+    Matrix homeserver (Synapse) — chat between user and bot, plus inter-agent "house chat"
+
+    ntfy — push notifications to phone
+
+    Caddy — reverse proxy, routes external domain to dashboard/terminal/search
+
+    llama.cpp — local LLM (Qwen3.6-35B-A3B on GPU) for daily conversation
+
+    A tiny classifier model (Phi-4-mini on CPU) that scores message complexity 1-10 and routes to the right LLM tier
+
+    SearxNG — self-hosted metasearch
+
+    ttyd — web terminal accessible from phone
+
+    Cloudflare tunnel — secure external access with email OTP
+
+The bot itself:
+
+    Python service running APScheduler (cron-based reminders), a Matrix client (chat), and a Flask dashboard
+
+    Three-tier brain: tiny local classifier → primary local LLM → Rook API fallback
+
+    Tools surface: create/edit/delete reminders, semantic recall from CogDB, web search, bulk ack, sleep logging, health data display
+
+Health pipeline:
+
+    Galaxy Watch → Health Connect → Tasker (Android) → HTTP POST → Postgres
+
+    Heart rate, steps, sleep sessions displayed as rings on the dashboard
+
+The Trust System
+
+Two orthogonal metrics on every piece of knowledge in CogDB:
+
+Trust Level (static, set at write time) — who said it: | Level | Source | |-------|--------| | 1 | User said it explicitly | | 2 | User confirmed when asked | | 3 | Agent inferred it | | 4 | Secondhand or speculative |
+
+Confidence Score (computed at query time, 0.0-1.0) — how much to believe it right now:
+
+    Starts from trust level base (1→0.80, 2→0.60, 3→0.35, 4→0.15)
+
+    +0.15 recency bonus (decays over 90 days)
+
+    +0.20 if user confirmed recently
+
+    -0.25 if contradicted by another fact
+
+    -0.10 if orphan node untouched for 120+ days
+
+Queries sort by confidence, not trust level. A fresh trust-3 fact the user just mentioned outranks a stale trust-1 fact from months ago.
+
+Supersession: When a fact changes, the old node stays with a superseded_by pointer. History preserved. Default queries exclude superseded nodes.
+The Write-Ahead Queue
+
+CogDB can't handle concurrent writes safely. So nothing writes to it directly. Instead:
+
+    Drop a JSON operation into /write-queue/
+
+    A systemd daemon polls every 2 seconds, processes FIFO
+
+    On success: moves to completed/, verifies the triple landed
+
+    On failure: moves to failed/ with error details
+
+This means the bot, the dashboard, and Rook sessions can all write to the knowledge graph without corrupting it.
+House Memories (the key innovation)
+
+Some things every session needs to know but don't belong in static files:
+
+    "The user had a bad experience with corrupted data. Be careful."
+
+    "There are 14 duplicate reminders from a known bug. Don't create more."
+
+    "Here's who all the agents are and what they do."
+
+These live as rows in the Postgres boot_check table with keys like house_memory_trust_damage, house_memory_dashboard, etc. The breadcrumb trail loads them as its final step. They're always current because they're in the database, not a file that someone forgot to update.
+How to Recreate This
+
+Minimum viable version (you could build this in a weekend):
+
+    Postgres database with a boot_check table:
+
+    CREATE TABLE boot_check (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,      -- token for passphrase
+      context TEXT NOT NULL,    -- what this step teaches
+      next_step TEXT NOT NULL   -- instructions for next step
+    );
+
+    Seed it with rows for each piece of your infrastructure. Each row's context is the 2-3 sentences a session needs to know about that system. Each row's next_step is the literal command to reach the next breadcrumb.
+
+    A shell script that runs each step, collects tokens, reports pass/fail.
+
+    One line in your Rook.md: bash /path/to/run-trail.sh as Step 0.
+
+That's it. You don't need CogDB, Matrix, a dashboard, or any of the fancy stuff to get the core benefit: sessions that orient by using infrastructure instead of reading about it.
+
+To go further:
+
+    Add a knowledge graph (CogDB, Neo4j, or even just a JSON file) for facts that need trust levels and semantic search
+
+    Add a write queue if multiple processes touch the knowledge store
+
+    Store "house memories" in the database for things every session needs but that go stale in files
+
+    Add more trail steps as you add infrastructure — each new service gets a breadcrumb
+
+The Result
+
+A Haiku model (the smallest, cheapest Rook) with zero prior context followed the breadcrumb trail, learned the entire system (databases, services, agents, known bugs, user preferences, workflow rules), and then correctly answered "When is Mysty's birthday?" by querying the knowledge graph it had just discovered.
+
+40k tokens. 2 minutes. Full orientation.
+
+The trail doesn't just tell sessions what exists — it teaches them how to find things. That's the difference between a doc and a capability.
+
+Built by The User with no name and Rook using Rook Code (Opus). Stack: Arch Linux, PostgreSQL, CogDB, Matrix/Synapse, llama.cpp, Caddy, Cloudflare, systemd. All host-native, zero Docker. 
